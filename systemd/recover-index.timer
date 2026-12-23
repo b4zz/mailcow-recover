@@ -1,0 +1,10 @@
+[Unit]
+Description=Recover search index, every ten minutes
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*:0/10:30
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

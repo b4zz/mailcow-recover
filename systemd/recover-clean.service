@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover clean-up of permanently deleted mail
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=__BASE__/service/recover-service clean
+TimeoutStartSec=infinity
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=1G
+__SANDBOX__

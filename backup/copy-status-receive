@@ -1,0 +1,14 @@
+#!/usr/bin/python3 -I
+"""Takes the result of second-copy from standard input and stores it for the Backups page. The only thing the key of that computer may run."""
+import json, os, re, sys
+OUT = "/var/lib/copy-status/second-copy.json"
+raw = sys.stdin.buffer.read(4097)
+if len(raw) > 4096: sys.exit("too long")
+try: data = json.loads(raw)
+except ValueError: sys.exit("not JSON")
+if not isinstance(data, dict): sys.exit("not an object")
+keep = {k: data[k] for k in ("last_success", "seconds", "next", "checked", "size_bytes", "free_bytes") if type(data.get(k)) in (int, float) and 0 <= data[k] < 1e15}
+if re.fullmatch(r"\d{1,6}/\d{1,6}", str(data.get("sample")), re.A): keep["sample"] = data["sample"]
+if isinstance(data.get("problem"), str): keep["problem"] = "".join(c for c in data["problem"] if c.isprintable())[:200]
+with open(OUT + ".tmp", "w") as f: json.dump(keep, f)
+os.replace(OUT + ".tmp", OUT)

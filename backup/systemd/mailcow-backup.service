@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypted backup of the mail server
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=__BASE__/mailcow-backup run
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=infinity

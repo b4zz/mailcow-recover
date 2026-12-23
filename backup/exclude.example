@@ -1,0 +1,3 @@
+# What is left out, although it is inside a path that is backed up. One pattern per line, see "restic help backup".
+/root/.cache
+**/__pycache__

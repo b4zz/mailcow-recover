@@ -1,0 +1,12 @@
+[Unit]
+Description=Weekly care of the backups: thin out, check, compare
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=__BASE__/mailcow-backup maintain
+ExecStart=__BASE__/mailcow-backup verify
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=infinity

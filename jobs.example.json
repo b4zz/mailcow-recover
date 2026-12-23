@@ -1,0 +1,24 @@
+[
+  {
+    "name": "Hourly backup",
+    "description": "Mail, database and settings",
+    "place": "Offsite backup",
+    "unit": "mailcow-backup.service",
+    "timer": "mailcow-backup.timer",
+    "max_age_hours": 3
+  },
+  {
+    "name": "Weekly care of the backups",
+    "description": "Thin out, check, compare",
+    "unit": "mailcow-backup-maintain.service",
+    "timer": "mailcow-backup-maintain.timer",
+    "max_age_hours": 192
+  },
+  {
+    "name": "Second copy",
+    "description": "Every day, on another computer",
+    "place": "Second copy",
+    "file": "/var/lib/copy-status/second-copy.json",
+    "max_age_hours": 48
+  }
+]

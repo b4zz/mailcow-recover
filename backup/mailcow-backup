@@ -1,0 +1,213 @@
+#!/bin/bash
+# Encrypted, incremental backup of a mailcow server with restic: everything needed to build it again.
+#
+#   mailcow-backup run        make a backup (the timer does this every hour)
+#   mailcow-backup maintain   thin out old backups and read part of the stored data back (weekly)
+#   mailcow-backup verify     fetch the database, the mail key and random emails from the newest backup, and check them
+#   mailcow-backup status     how the last runs went, and the newest backups
+#   mailcow-backup init       create the repository, once
+#   mailcow-backup restic …   any restic command, with the right repository and password
+#
+# Settings are in /etc/mailcow-backup, see backup/env.example and docs/backup.md. Works without Recover.
+set -uo pipefail
+umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+CONF=${MAILCOW_BACKUP_CONF:-/etc/mailcow-backup}
+STATE=${MAILCOW_BACKUP_STATE:-/var/lib/mailcow-backup}
+STAGE=$STATE/staging
+HERE=$(dirname "$(readlink -f "$0")")
+RECOVER=$(dirname "$HERE")
+
+record() { # result, message
+  mkdir -p "$STATE"
+  python3 -I - "$STATE/$MODE.json" "$1" "${2:-}" <<'PY'
+import json, os, sys, time
+path, result, message = sys.argv[1:]
+try: old = json.load(open(path))
+except (OSError, ValueError): old = {}
+now = int(time.time())
+with open(path + ".tmp", "w") as f:
+    json.dump({"result": result, "message": message, "time": now, "last_success": now if result == "ok" else old.get("last_success")}, f)
+os.replace(path + ".tmp", path)
+PY
+}
+
+# PING_URL is called after each backup, so that a service elsewhere notices when they stop.
+ping_url() { [ "$MODE" = run ] && [ -n "${PING_URL:-}" ] && curl -fsS -m 10 --retry 3 -o /dev/null "$PING_URL${1:-}"; return 0; }
+
+die() {
+  echo "mailcow-backup: $*" >&2
+  case $MODE in run|maintain|verify) record failed "$*"; ping_url /fail ;; esac
+  exit 1
+}
+
+load() {
+  [ -r "$CONF/env" ] && [ -s "$CONF/password" ] || die "not set up yet: $CONF/env or $CONF/password is missing"
+  set -a; . "$CONF/env"; set +a
+  [ -n "${RESTIC_REPOSITORY:-}" ] || die "RESTIC_REPOSITORY is empty in $CONF/env"
+  export RESTIC_PASSWORD_FILE=$CONF/password RESTIC_CACHE_DIR=${RESTIC_CACHE_DIR:-/var/cache/mailcow-backup} GOMAXPROCS=${GOMAXPROCS:-2}
+  MAILCOW=${MAILCOW_DIR:-/opt/mailcow-dockerized}
+  HOST=${BACKUP_HOST:-$(hostname)}
+}
+
+find_mailcow() {
+  [ -f "$MAILCOW/mailcow.conf" ] || die "no mailcow in $MAILCOW (MAILCOW_DIR in $CONF/env)"
+  PROJECT=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$MAILCOW/mailcow.conf" | tail -1 | tr -cd 'A-Za-z0-9_-')
+  VMAIL=$(volume vmail-vol-1) && CRYPT=$(volume crypt-vol-1) || die "mailcow's mail volumes are not there"
+}
+volume() { docker volume inspect -f '{{.Mountpoint}}' "${PROJECT}_$1" 2>/dev/null; }
+inside() { docker exec "$PROJECT-$1-1" sh -c "$2"; }
+
+# ------------------------------------------------------------ copies of what cannot be copied while it is in use
+# Each is written under a temporary name first, so that a failed one never replaces a good one.
+
+dump_database() {
+  inside mysql-mailcow 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mariadb-dump -uroot --single-transaction --quick --routines --events --triggers --hex-blob "$MYSQL_DATABASE"' \
+    > "$STAGE/mailcow.sql.tmp" || return 1
+  tail -n 3 "$STAGE/mailcow.sql.tmp" | grep 'Dump completed' >/dev/null || return 1
+  mv "$STAGE/mailcow.sql.tmp" "$STAGE/mailcow.sql"
+}
+
+# Redis: the DKIM keys and what is set on mailcow's admin pages.
+dump_redis() {
+  local cli='REDISCLI_AUTH="$REDISPASS" redis-cli' dir info
+  dir=$(volume redis-vol-1) || return 1
+  inside redis-mailcow "$cli bgsave" >/dev/null       # may refuse when a save is already running, which is fine
+  for _ in $(seq 60); do
+    sleep 1
+    info=$(inside redis-mailcow "$cli info persistence") || return 1
+    grep -q 'rdb_bgsave_in_progress:0' <<<"$info" || continue
+    grep -q 'rdb_last_bgsave_status:ok' <<<"$info" || return 1
+    cp "$dir/dump.rdb" "$STAGE/redis-dump.rdb.tmp" && mv "$STAGE/redis-dump.rdb.tmp" "$STAGE/redis-dump.rdb"; return
+  done
+  return 1
+}
+
+dump_sqlite() { # database, name of the copy
+  python3 -I - "$1" "$STAGE/$2" <<'PY'
+import os, sqlite3, sys
+path, out = sys.argv[1:]; tmp = out + ".tmp"
+os.makedirs(os.path.dirname(out), exist_ok=True)
+if os.path.exists(tmp): os.unlink(tmp)
+src = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30); dst = sqlite3.connect(tmp)
+src.backup(dst)
+if dst.execute("pragma quick_check").fetchone()[0] != "ok": sys.exit(f"{path}: the copy is damaged")
+src.close(); dst.close(); os.replace(tmp, out)
+PY
+}
+
+# Not needed for the restore itself, but good to have when a server has to be built again from memory.
+describe_host() {
+  local d=$STAGE/host; mkdir -p "$d"
+  { command -v dpkg >/dev/null && dpkg --get-selections || rpm -qa; } > "$d/packages.txt" 2>/dev/null
+  crontab -l > "$d/root-crontab.txt" 2>/dev/null
+  docker ps -a --format '{{.Names}}\t{{.Image}}' | sort > "$d/containers.txt"
+  docker images --digests --format '{{.Repository}}:{{.Tag}}\t{{.Digest}}' | sort > "$d/images.txt"
+  { ip addr; ip route; ip -6 route; } > "$d/network.txt" 2>/dev/null
+  { ufw status verbose || nft list ruleset; } > "$d/firewall.txt" 2>/dev/null
+  git -C "$MAILCOW" rev-parse HEAD > "$d/mailcow-version.txt" 2>/dev/null
+  return 0
+}
+
+# ------------------------------------------------------------ the jobs
+
+run() {
+  find_mailcow
+  local problems=() paths=("$VMAIL" "$CRYPT") skip=() rc v p text
+  mkdir -p "$STAGE"
+  # The database first: a mailbox in it without mail is harmless, mail without a mailbox is not.
+  dump_database || problems+=("the database could not be saved")
+  dump_redis || problems+=("Redis could not be saved")
+  describe_host
+  # What not every mailcow has, because parts of it can be turned off.
+  for v in rspamd-vol-1 postfix-vol-1 postfix-tlspol-vol-1 sogo-userdata-backup-vol-1; do p=$(volume $v) && paths+=("$p"); done
+  # Recover's log, settings and index: once a day, because most of it changes with every run of the index.
+  if [ -e "$RECOVER/data/recover.db" ]; then
+    skip+=(--exclude "$RECOVER/data" --exclude "$RECOVER/run")
+    [ -n "$(find "$STAGE/recover.db" -mmin -1380 2>/dev/null)" ] || dump_sqlite "$RECOVER/data/recover.db" recover.db || problems+=("Recover's database could not be saved")
+  fi
+  # Folders and files of your own. "sqlite:/path" is copied safely while it is in use, to staging/sqlite/path.
+  while read -r p; do
+    case $p in
+      ''|\#*) ;;
+      sqlite:/*) p=${p#sqlite:}; skip+=(--exclude "$p" --exclude "$p-wal" --exclude "$p-shm"); dump_sqlite "$p" "sqlite$p" || problems+=("could not be saved: $p") ;;
+      *) if [ -e "$p" ]; then paths+=("$p"); else problems+=("missing: $p"); fi ;;
+    esac
+  done < "$CONF/include"
+  paths+=("$STAGE")
+
+  # Mail is saved even when something else went wrong. The run then counts as failed, and the backup gets a tag for it.
+  local tags=(--tag mailcow); [ ${#problems[@]} = 0 ] || tags+=(--tag attention)
+  restic backup --retry-lock 30m --host "$HOST" "${tags[@]}" --exclude-file "$CONF/exclude" "${skip[@]}" --exclude-caches "${paths[@]}" \
+    > "$STATE/last-run.log" 2> "$STATE/last-run.err"
+  rc=$?
+  cat "$STATE/last-run.log"
+  if [ $rc = 3 ]; then
+    # 3: some files could not be read. Mail that is moved or deleted meanwhile is normal, anything else is not.
+    if grep -vE 'no such file or directory|at least one source file could not be read|returned error, retrying|operation successful after|^$' "$STATE/last-run.err" | grep . >/dev/null; then
+      problems+=("some files could not be read, see $STATE/last-run.err")
+    fi
+  elif [ $rc != 0 ]; then
+    cat "$STATE/last-run.err" >&2; problems+=("restic stopped with code $rc, see $STATE/last-run.err")
+  fi
+  if [ ${#problems[@]} -gt 0 ]; then text=$(printf '%s; ' "${problems[@]}"); die "${text%; }"; fi
+  record ok; ping_url
+}
+
+maintain() {
+  restic forget --retry-lock 2h --host "$HOST" --tag mailcow --group-by host --prune \
+    --keep-hourly "${KEEP_HOURLY:-48}" --keep-daily "${KEEP_DAILY:-30}" --keep-weekly "${KEEP_WEEKLY:-12}" --keep-monthly "${KEEP_MONTHLY:-6}" || die "old backups could not be thinned out"
+  # Another twentieth each week, so that after some months all stored data has been read back.
+  restic check --retry-lock 2h --read-data-subset "$(( 10#$(date +%V) % 20 + 1 ))/20" || die "the check found a problem with the stored backups"
+  record ok
+}
+
+verify() {
+  find_mailcow
+  work=$(mktemp -d "$STATE/verify.XXXXXX"); trap 'rm -rf "$work"' EXIT
+  # 25 random emails that were there before the newest backup.
+  python3 -I - "$VMAIL" "$work/mails" "$(restic --no-lock snapshots --host "$HOST" --tag mailcow --latest 1 --json)" <<'PY' || die "there is no backup to look at"
+import datetime as dt, json, os, random, re, sys
+root, out, snaps = sys.argv[1:]
+last = max(json.loads(snaps), key=lambda s: s["time"])
+before = dt.datetime.fromisoformat(re.sub(r"\.\d+", "", last["time"]).replace("Z", "+00:00")).timestamp() - 5
+mails = [f"{p}/{f}" for p, _, files in os.walk(root) if p.endswith(("/cur", "/new")) for f in files if ",S=" in f and os.lstat(f"{p}/{f}").st_ctime < before]
+with open(out, "w") as f: f.writelines(re.sub(r"([\\*?\[\]])", r"\\\1", m) + "\n" for m in random.sample(mails, min(25, len(mails))))
+PY
+  { cat "$work/mails"; echo "$CRYPT/*.pem"; echo "$STAGE/mailcow.sql"; echo "$STAGE/redis-dump.rdb"; } > "$work/include"
+  restic --no-lock restore latest --host "$HOST" --tag mailcow --target "$work/files" --include-file "$work/include" --quiet || die "nothing could be fetched from the backup"
+  tail -n 3 "$work/files$STAGE/mailcow.sql" | grep 'Dump completed' >/dev/null || die "the database in the backup is not complete"
+  [ "$(head -c5 "$work/files$STAGE/redis-dump.rdb")" = REDIS ] || die "the Redis dump in the backup is not right"
+  local k n=0 same=0 m
+  for k in "$CRYPT"/*.pem; do cmp -s "$k" "$work/files$k" || die "the key that opens the mail is not in the backup: $k"; done
+  while read -r m; do
+    m=$(sed 's/\\\(.\)/\1/g' <<<"$m"); [ -e "$m" ] || continue       # moved since
+    n=$((n + 1)); cmp -s "$m" "$work/files$m" && same=$((same + 1))
+  done < "$work/mails"
+  [ $n = $same ] || die "only $same of $n random emails in the backup are the same as on the server"
+  if [ $n = 0 ]; then echo "The backup holds the database, Redis and the mail key. There were no emails to compare."
+  else echo "The backup holds the database, Redis and the mail key, and $same of $n random emails are identical."; fi
+  record ok
+}
+
+MODE=${1:-}; shift || true
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+case $MODE in
+  init)
+    load; restic cat config >/dev/null 2>&1; rc=$?
+    case $rc in
+      0) echo "The repository is already there." ;;
+      10) restic init ;;
+      *) restic cat config >/dev/null; die "the repository cannot be opened" ;;
+    esac ;;
+  run|maintain|verify)
+    load; mkdir -p "$STATE"
+    exec 9> "$STATE/lock"; flock -w 7200 9 || die "another run is still busy"
+    $MODE ;;
+  status)
+    load; for f in run maintain verify; do echo "$f: $(cat "$STATE/$f.json" 2>/dev/null || echo 'never ran')"; done
+    restic --no-lock snapshots --host "$HOST" --latest 5 ;;
+  restic) load; restic "$@" ;;
+  *) sed -n '2,/^set/{/^#/p;}' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

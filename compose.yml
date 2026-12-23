@@ -1,0 +1,26 @@
+# Recover's web app. A compose project of its own: mailcow's update.sh never starts, stops or rebuilds it.
+#
+# It has no network, no keys, no mail and no data: it serves the pages and hands orders, with the ticket that mailcow's
+# sign-in made, to the restore service on the host (systemd unit recover.service).
+name: mailcow-recover
+
+services:
+  web:
+    image: python:3.14-alpine3.22
+    container_name: mailcow-recover-web
+    command: [python3, -I, -B, /app/server.py]
+    network_mode: none
+    user: "101:101"        # the group that mailcow's nginx runs with, which may open the socket
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 128m
+    restart: unless-stopped
+    volumes:
+      - ./web:/app:ro
+      - ./run/web:/run/web
+      - ./run/service:/run/service:ro
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}

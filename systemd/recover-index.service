@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover search index
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=__BASE__/service/recover-service index
+TimeoutStartSec=infinity
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=1G
+__SANDBOX__

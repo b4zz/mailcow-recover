@@ -1,0 +1,17 @@
+# Settings of second-copy: save as "settings" next to "env" and "password".
+
+# The folder for the copy. Give it a disk with room for all mail, and then some.
+COPY_TO=/mnt/backup/mailcow
+# If that is on a disk of its own: do nothing when it is not connected.
+#NEEDS_MOUNT=/mnt/backup
+# Stop when the disk has less room than this.
+#MIN_FREE_GB=10
+# Complain when the mail server's newest backup is older than this.
+#MAX_AGE_HOURS=4
+#KEEP_DAILY=30
+#KEEP_WEEKLY=12
+#KEEP_MONTHLY=6
+# Called after each run, with /fail added when something is wrong.
+#PING_URL=https://...
+# Show the result on Recover's Backups page: see docs/backup.md. Uses the key "report_key" in this folder.
+#REPORT_TO=copystatus@mail.example.org

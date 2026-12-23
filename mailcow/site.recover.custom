@@ -1,0 +1,165 @@
+# Recover (__BASE__). Included by mailcow's nginx inside each server block.
+# Removing this file and reloading nginx disables Recover completely.
+
+location = /recover {
+    return 301 /recover/;
+}
+
+location ^~ /recover/ {
+    auth_request /_recover_auth;
+    auth_request_set $recover_ticket $upstream_http_x_recover_ticket;
+    error_page 401 = /_recover_signin;
+
+    client_max_body_size 64k;
+    proxy_pass http://unix:/run/recover/web.sock;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $http_host;
+    # The only proof of who is asking; this replaces anything the browser sent.
+    proxy_set_header X-Recover-Ticket $recover_ticket;
+    # The app never needs the mailcow session or other secrets of the browser.
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_read_timeout 180s;
+    error_page 502 503 504 = /_recover_down;
+}
+
+# Stylesheet, scripts, font and icon only; they hold no data, and the sign-in page needs them.
+location ^~ /recover/static/ {
+    proxy_pass http://unix:/run/recover/web.sock;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Recover-Ticket "";
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    error_page 502 503 504 = /_recover_down;
+}
+
+location = /_recover_auth {
+    internal;
+    include /etc/nginx/fastcgi_params;
+    fastcgi_pass php-fpm-mailcow:9002;
+    fastcgi_param SCRIPT_FILENAME /recover/auth.php;
+    fastcgi_param DOCUMENT_ROOT   /web;
+    fastcgi_param REQUEST_METHOD  GET;
+    fastcgi_param CONTENT_LENGTH  "";
+    fastcgi_param CONTENT_TYPE    "";
+    fastcgi_param QUERY_STRING    "";
+    fastcgi_param HTTP_X_API_KEY  "";
+    fastcgi_param HTTPS           on;
+    # What the ticket is for.
+    fastcgi_param RECOVER_METHOD $request_method;
+    fastcgi_param RECOVER_URI    $request_uri;
+    fastcgi_pass_request_body off;
+    # A domain admin's ticket names all their domains.
+    fastcgi_buffer_size 64k;
+    fastcgi_buffers 4 64k;
+}
+
+location = /_recover_signin {
+    internal;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_pass http://unix:/run/recover/web.sock:/recover/signin;
+    proxy_set_header X-Recover-Ticket "";
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    error_page 502 503 504 = /_recover_down;
+}
+
+location = /_recover_down {
+    internal;
+    default_type text/html;
+    add_header Cache-Control no-store always;
+    return 503 '<!doctype html><meta charset="utf-8"><title>Recover</title><body style="font-family:system-ui,sans-serif;padding:3rem;color:#333"><h1 style="font-weight:600">Recover is not running</h1><p>Your mail is unaffected. <a href="/">Back to __MAIL_HOSTNAME__</a></p>';
+}
+
+# A Recover button in SOGo's top bar, next to mailcow's wrench. SOGo loads mailcow's theme.js on every page; this serves
+# that file unchanged and appends the short script below (an exact match wins over mailcow's WebServerResources location).
+# The script is inline here, so webmail never depends on Recover running.
+location = /SOGo.woa/WebServerResources/js/theme.js {
+    alias /usr/local/lib/GNUstep/SOGo/WebServerResources/js/theme.js;
+    add_after_body /_recover_sogo_link;
+    addition_types application/javascript;
+    etag off;
+    if_modified_since off;
+    add_header Cache-Control no-cache always;
+}
+
+location = /_recover_sogo_link {
+    internal;
+    default_type application/javascript;
+    return 200 '
+// Recover button next to the mailcow settings wrench (added by mailcow-recover)
+(function () {
+  // The Recover logo in the colour of the wrench; the rewind symbol is cut out of the badge.
+  function logo(size) {
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 64 64");
+    svg.setAttribute("width", size);
+    svg.setAttribute("height", size);
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.display = "block";
+    function part(d, attributes) {
+      var path = document.createElementNS(ns, "path");
+      path.setAttribute("d", d);
+      for (var name in attributes) path.setAttribute(name, attributes[name]);
+      svg.appendChild(path);
+    }
+    part("M59 21v-3a9 9 0 0 0-9-9H14a9 9 0 0 0-9 9v24a9 9 0 0 0 9 9h8M9 15l19 14a6.5 6.5 0 0 0 8 0l19-14",
+      { fill: "none", stroke: "currentColor", "stroke-width": "6", "stroke-linecap": "round", "stroke-linejoin": "round" });
+    part("M27 45a18 18 0 1 0 36 0a18 18 0 1 0-36 0zM43.5 36.5v17L32 45zM56 36.5v17L44.5 45z", { fill: "currentColor", "fill-rule": "evenodd" });
+    return svg;
+  }
+  function add() {
+    if (document.getElementById("recover-link")) return;
+    var icons = document.getElementsByTagName("md-icon");
+    for (var i = 0; i < icons.length; i++) {
+      var wrench = icons[i].closest("a");
+      if (icons[i].textContent.trim() !== "build" || !wrench || wrench.getAttribute("href") !== "/user") continue;
+      var a = document.createElement("a");
+      a.id = "recover-link";
+      a.href = "/recover/";
+      a.className = wrench.className + " hide-xs";
+      a.title = "Recover: find and restore deleted emails";
+      a.setAttribute("aria-label", "Recover");
+      var svg = logo(parseFloat(getComputedStyle(icons[i]).fontSize) || 24);
+      svg.style.margin = "auto";
+      a.appendChild(svg);
+      wrench.parentNode.insertBefore(a, wrench.nextSibling);
+      return;
+    }
+  }
+  // A phone has no room for one more button in the top bar: the page became wider than the screen. There the link is in
+  // the side menu instead, in a row that the add-ons share. hide-xs and hide-gt-xs are the classes of SOGo (600 px).
+  function menu() {
+    var bar = document.querySelector("md-sidenav > md-toolbar");
+    if (!bar || document.getElementById("recover-menu")) return;
+    var row = document.getElementById("addon-links");
+    if (!row) {
+      row = document.createElement("nav");
+      row.id = "addon-links";
+      row.className = "hide-gt-xs";
+      row.style.cssText = "flex:none;padding:4px 0";
+      bar.parentNode.insertBefore(row, bar.nextSibling);
+    }
+    var a = document.createElement("a");
+    a.id = "recover-menu";
+    a.href = "/recover/";
+    a.style.cssText = "display:flex;align-items:center;gap:16px;min-height:48px;padding:0 16px;color:inherit;text-decoration:none";
+    var svg = logo(24);
+    svg.style.flex = "none";
+    a.appendChild(svg);
+    a.appendChild(document.createTextNode("Recover"));
+    row.appendChild(a);
+  }
+  function both() { add(); menu(); }
+  function start() {
+    both();
+    new MutationObserver(both).observe(document.body, { childList: true, subtree: true });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
+})();
+';
+}

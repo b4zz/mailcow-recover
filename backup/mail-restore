@@ -1,0 +1,226 @@
+#!/usr/bin/python3 -I
+"""Find mail in the backups that is gone from a mailbox, and put it back.
+
+  mail-restore NAME@DOMAIN --subject invoice             messages deleted in the last 14 days
+  mail-restore NAME@DOMAIN --at 2026-12-01 --from bank   as the mailbox was on that day
+  mail-restore NAME@DOMAIN --at 2026-12-01 --to NAME@DOMAIN
+
+It lists what it found and asks which ones to restore. They land, unread, in the folder "Restored".
+Nothing in the mailbox is changed or removed.
+
+Recover does this for users, and faster. Use this command for mail that was deleted before Recover was installed, or without it."""
+import argparse, datetime as dt, email, email.header, email.policy, json, os, re, shutil, subprocess, sys, tempfile
+
+BACKUP = os.path.join(os.path.dirname(os.path.realpath(__file__)), "mailcow-backup")
+STATE = "/var/lib/mailcow-backup"
+MAX = 5000
+
+def out(cmd, **kw):
+    if kw.get("input") is None: kw.pop("input", None); kw["stdin"] = subprocess.DEVNULL
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, **kw)
+    if r.returncode: sys.exit(f"mail-restore: {' '.join(cmd[:4])} … failed")
+    return r.stdout
+
+def setting(path, name, default):
+    try: found = re.findall(rf"^{name}=(.*)$", open(path).read(), re.M)
+    except OSError: found = []
+    return (found[-1].strip().strip("'\"") if found else "") or default
+
+def volume(name): return out(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", f"{PROJECT}_{name}"]).decode().strip()
+
+def restic(*args): return out([BACKUP, "restic", "--no-lock", *args])
+
+def when(text):
+    try: return dt.datetime.fromisoformat(text).astimezone()
+    except ValueError: raise argparse.ArgumentTypeError("use a date like 2026-12-20 or 2026-12-20T14:00")
+
+def folder_of(path, root):
+    rel = os.path.relpath(path, root).split("/")[:-2]          # drop cur|new and the file name
+    name = rel[-1].lstrip(".") if rel else ""
+    name = re.sub(r"&([^-]*)-", lambda m: ("+" + m[1].replace(",", "/") + "-").encode().decode("utf-7") if m[1] else "&", name)
+    return name.replace(".", "/") or "INBOX"
+
+def key(name): return name.split(":2,")[0]
+def size(name):
+    m = re.search(r",S=(\d+)", name); return int(m[1]) if m else None
+
+def snapshots(at, days):
+    snaps = sorted(json.loads(restic("snapshots", "--json", "--tag", "mailcow")), key=lambda s: s["time"])
+    for s in snaps: s["when"] = dt.datetime.fromisoformat(re.sub(r"\.\d+", "", s["time"]).replace("Z", "+00:00")).astimezone()
+    if at:
+        # A bare date means the end of that day.
+        end = at + dt.timedelta(days=1) if (at.hour, at.minute) == (0, 0) else at
+        before = [s for s in snaps if s["when"] <= end]
+        return before[-1:] or sys.exit(f"mail-restore: there is no backup from before {end:%Y-%m-%d %H:%M}")
+    since = dt.datetime.now().astimezone() - dt.timedelta(days=days)
+    recent = [s for s in snaps if s["when"] >= since]
+    # All backups of the last two days plus one a day before that: enough without listing hundreds.
+    keep, fresh = {}, dt.datetime.now().astimezone() - dt.timedelta(days=2)
+    for s in recent: keep[s["when"].strftime("%F %T" if s["when"] > fresh else "%F")] = s
+    return list(keep.values()) or sys.exit("mail-restore: no backups in that period")
+
+def text(raw):
+    try: return " ".join(str(email.header.make_header(email.header.decode_header(raw or ""))).split())
+    except Exception: return " ".join(str(raw or "").split())
+
+def container(work, script, data=None):
+    """Reads the encrypted files with mailcow's own Dovecot, in a throwaway container without network."""
+    image = out(["docker", "inspect", "-f", "{{.Image}}", DOVECOT]).decode().strip()
+    return out(["docker", "run", "--rm", "-i", "--network", "none", "--hostname", "restore", "--add-host", "restore:127.0.0.1",
+                "-v", f"{work}:/work", "-v", f"{CRYPT}:/mail_crypt:ro", "--tmpfs", "/keys:mode=0700", "--entrypoint", "/bin/sh", image, "-c",
+                "cp /mail_crypt/*.pem /keys/ && chown -R vmail /keys && " + script], input=data)
+
+CONFIG = """
+ssl = no
+mail_location = maildir:/work/Maildir
+mail_plugins = zlib mail_crypt
+default_internal_user = root
+default_login_user = root
+default_internal_group = root
+log_path = /dev/stderr
+plugin {
+  mail_crypt_global_private_key = </keys/ecprivkey.pem
+  mail_crypt_global_public_key = </keys/ecpubkey.pem
+  mail_crypt_save_version = 2
+}
+"""
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("mailbox")
+    ap.add_argument("--from", dest="sender", help="part of the sender")
+    ap.add_argument("--subject", help="part of the subject")
+    ap.add_argument("--folder", help="part of the folder name")
+    ap.add_argument("--since", type=when, help="received on or after this date")
+    ap.add_argument("--until", type=when, help="received before this date")
+    ap.add_argument("--at", type=when, help="look at the backup from this moment")
+    ap.add_argument("--days", type=int, default=14, help="without --at: how far back to look for deleted mail (14)")
+    ap.add_argument("--present", action="store_true", help="also list messages the mailbox still has")
+    ap.add_argument("--to", help="restore into another mailbox")
+    ap.add_argument("--export", metavar="DIR", help="save as .eml files instead of putting them in a mailbox")
+    ap.add_argument("--pick", help="answer the question in advance: 1,3 or all or none")
+    a = ap.parse_args()
+    a.mailbox = a.mailbox.lower()
+    if not re.fullmatch(r"[\w.+-]+@[\w.-]+", a.mailbox): sys.exit("mail-restore: give a mailbox like name@domain")
+    if os.getuid(): sys.exit("mail-restore: run as root")
+    global PROJECT, CRYPT, DOVECOT
+    mailcow = setting("/etc/mailcow-backup/env", "MAILCOW_DIR", "/opt/mailcow-dockerized")
+    PROJECT = setting(f"{mailcow}/mailcow.conf", "COMPOSE_PROJECT_NAME", "mailcowdockerized")
+    CRYPT, DOVECOT = volume("crypt-vol-1"), f"{PROJECT}-dovecot-mailcow-1"
+    user, domain = a.mailbox.split("@")
+    root = f"{volume('vmail-vol-1')}/{domain}/{user}/Maildir"
+    target = a.to or a.mailbox
+
+    # A message that is moved gets a new name, but keeps its size and time. Two names with the same size and time are therefore the
+    # same message, unless both were there at once: then they are two messages that arrived in the same second.
+    live, twins = {}, {}
+    for path, _, files in os.walk(root):
+        if os.path.basename(path) in ("cur", "new"):
+            for f in files:
+                try: same = (size(f), int(os.stat(f"{path}/{f}").st_mtime))
+                except FileNotFoundError: continue
+                live[key(f)] = folder_of(f"{path}/{f}", root)
+                if same[0]: twins.setdefault(same, []).append(key(f))
+
+    found, together = {}, {}
+    snaps = snapshots(a.at, a.days)
+    print(f"Looking through {len(snaps)} backup{'s' if len(snaps) > 1 else ''}, {snaps[0]['when']:%Y-%m-%d %H:%M} to {snaps[-1]['when']:%Y-%m-%d %H:%M} …")
+    for s in snaps:
+        for line in restic("ls", "--json", "--recursive", s["id"], root).splitlines():
+            n = json.loads(line)
+            if n.get("type") != "file" or n["path"].split("/")[-2] not in ("cur", "new"): continue
+            name = n["path"].split("/")[-1]
+            got = dt.datetime.fromisoformat(re.sub(r"\.\d+", "", n["mtime"]).replace("Z", "+00:00")).astimezone()
+            same = (size(name), int(got.timestamp())) if size(name) else key(name)
+            together.setdefault((s["id"], same), set()).add(key(name))
+            folder = folder_of(n["path"], root)
+            if a.folder and a.folder.lower() not in folder.lower(): continue
+            if a.since and got < a.since or a.until and got >= a.until: continue
+            found[key(name)] = dict(snap=s["id"], path=n["path"], folder=folder, got=got, same=same)
+    pairs = {}
+    for (_, same), names in together.items(): pairs.setdefault(same, []).append(names)
+    def one_message(a, b, same): return a != b and not any(a in names and b in names for names in pairs[same])
+    kept, names_of = {}, {}
+    for name, i in reversed(found.items()):
+        i["now"] = live.get(name) or next((live[t] for t in twins.get(i["same"], []) if one_message(name, t, i["same"])), None)
+        if i["now"] and not a.present: continue
+        if any(one_message(name, other, i["same"]) for other in names_of.get(i["same"], [])): continue
+        kept[name] = i
+        names_of.setdefault(i["same"], []).append(name)
+    found = kept
+    if not found: sys.exit("Nothing found. Try --at with an earlier date, --days, or --present.")
+    if len(found) > MAX: sys.exit(f"{len(found)} messages match, which is too many to open. Narrow it with --folder, --since or --until.")
+
+    items = sorted(found.values(), key=lambda i: i["got"], reverse=True)
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="mail-restore-", dir=STATE)
+    try:
+        print(f"Opening {len(items)} message{'s' if len(items) > 1 else ''} …")
+        for snap in {i["snap"] for i in items}:
+            mine = [i for i in items if i["snap"] == snap]
+            with open(f"{work}/include", "w") as f:
+                f.writelines(re.sub(r"([\\*?\[\]])", r"\\\1", i["path"]) + "\n" for i in mine)
+            restic("restore", snap, "--target", f"{work}/files", "--include-file", f"{work}/include", "--quiet")
+        for sub in ("cur", "new", "tmp"): os.makedirs(f"{work}/Maildir/{sub}")
+        for n, i in enumerate(items, 1):
+            src = f"{work}/files{i['path']}"
+            i["n"] = n
+            if not os.path.exists(src): sys.exit(f"mail-restore: {i['path']} was not restored")
+            info = os.path.basename(src)
+            sizes = "".join(re.findall(r",[SW]=\d+", info))
+            i["file"] = f"{work}/Maildir/cur/{n}.M{n}P1.restore{sizes}:2,"
+            os.rename(src, i["file"])
+            os.utime(i["file"], (i["got"].timestamp(),) * 2)
+        open(f"{work}/dovecot.conf", "w").write(CONFIG)
+        subprocess.run(["chown", "-R", "5000:5000", work], check=True)
+        dove = "HOME=/work USER=vmail doveadm -c /work/dovecot.conf"
+        run = "exec su -s /bin/sh vmail -c '%s'"
+        raw = container(work, run % f'{dove} -f json fetch "guid uid hdr.from hdr.subject" mailbox INBOX')
+        for row in json.loads(raw):
+            i = items[int(row["guid"].split(".")[0]) - 1]
+            i.update(uid=row["uid"], sender=text(row["hdr.from"]), subject=text(row["hdr.subject"]))
+        if any("uid" not in i for i in items): print("Warning: some messages could not be read.")
+        items = [i for i in items if "uid" in i and (a.sender or "").lower() in i["sender"].lower()
+                 and (a.subject or "").lower() in i["subject"].lower()]
+        if not items: sys.exit("Nothing matches that sender or subject.")
+        for n, i in enumerate(items, 1):
+            i["n"] = n
+            still = f"  (still in {i['now']})" if i["now"] and i["now"] != "?" else "  (still there)" if i["now"] else ""
+            print(f"{n:4}  {i['got']:%Y-%m-%d %H:%M}  {i['folder'][:18]:18}  {i['sender'][:32]:32}  {i['subject'][:60]}{still}")
+        where = a.export or f"the folder Restored of {target}"
+        answer = a.pick if a.pick is not None else input(f"Which ones should go to {where}? (1,3 / all / none) ")
+        answer = answer.strip().lower()
+        if answer in ("", "none", "no", "n", "q"): return print("Nothing restored.")
+        try: want = {i["n"] for i in items} if answer == "all" else {int(x) for x in answer.split(",")}
+        except ValueError: sys.exit("mail-restore: answer with numbers like 1,3")
+        chosen = [i for i in items if i["n"] in want]
+        if len(chosen) != len(want): sys.exit("mail-restore: that number is not in the list")
+        if a.export:
+            os.makedirs(a.export, mode=0o700, exist_ok=True)
+            for i in chosen:
+                body = container(work, run % f'{dove} -f pager fetch text uid {i["uid"]} mailbox INBOX')
+                body = re.sub(rb"\Atext:\r?\n", b"", body)
+                body = re.sub(rb"\r?\n?\x0c\r?\n?\Z", b"", body)
+                path = os.path.join(a.export, f"{i['got']:%Y%m%d-%H%M}-{i['n']}.eml")
+                with open(path, "wb") as f: f.write(body)
+                print("Saved", path)
+            return
+        if subprocess.run(["docker", "exec", DOVECOT, "doveadm", "user", target], capture_output=True).returncode:
+            sys.exit(f"mail-restore: the mailbox {target} does not exist; use --to or --export")
+        # The chosen files, still encrypted, go to a temporary place in the Dovecot container and are imported
+        # from there: that keeps the received date and puts them in a folder called Restored.
+        box = f"{work}/box/.Restored"
+        for sub in ("cur", "new", "tmp"): os.makedirs(f"{box}/{sub}")
+        for i in chosen: shutil.copy2(i["file"], f"{box}/cur/")
+        subprocess.run(["chown", "-R", "5000:5000", f"{work}/box"], check=True)
+        inside = f"/tmp/{os.path.basename(work)}"
+        try:
+            out(["docker", "cp", "-a", f"{work}/box", f"{DOVECOT}:{inside}"])
+            out(["docker", "exec", DOVECOT, "doveadm", "import", "-s", "-u", target, f"maildir:{inside}", "", "mailbox", "Restored"])
+        finally:
+            subprocess.run(["docker", "exec", DOVECOT, "rm", "-rf", inside])
+        print(f"Restored {len(chosen)} to {where}.")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+main()

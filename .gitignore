@@ -1,0 +1,14 @@
+# Local settings and secrets
+.env
+jobs.json
+secrets/
+
+# Runtime data
+data/
+run/
+
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
+node_modules/

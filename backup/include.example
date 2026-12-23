@@ -1,0 +1,9 @@
+# What is backed up besides mailcow's mail, keys, database, Redis and other volumes. One path per line.
+/opt
+/etc
+/root
+/var/spool/cron
+# Data of other containers, for example:
+#/var/lib/docker/volumes/portainer_data/_data
+# SQLite databases that are in use need a proper copy:
+#sqlite:/opt/some-app/data/app.db

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""A second copy of the backups on another computer, which fetches them itself. Run it once a day (cron, systemd or launchd):
+
+  second-copy DIR
+
+DIR holds the settings: "env" (the first repository, with a key that can only read), "password", and "settings", see
+second-copy.example. Each run copies the newest backup and thins out old copies; once a week it also reads part of the copy back,
+and compares random emails with the first repository. Exits with an error, and says why, when anything is wrong, also when the mail
+server has stopped making backups. Needs Python 3.9 and restic 0.17; the mail server does not need to know this computer."""
+import datetime as dt
+import filecmp
+import json
+import os
+import pathlib
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+WEEK = 7 * 86400
+
+
+def values(path):
+    out = {}
+    for line in path.read_text().splitlines():
+        m = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+        if m:
+            out[m[1]] = m[2].strip().strip("'\"")
+    return out
+
+
+class Copy:
+    def __init__(self, conf):
+        self.conf = conf
+        first, self.s = values(conf / "env"), values(conf / "settings")
+        self.repo = pathlib.Path(self.s["COPY_TO"])
+        base = {"PATH": "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin", "HOME": str(pathlib.Path.home()), "RESTIC_PASSWORD_FILE": str(conf / "password")}
+        self.remote = {**base, **first}
+        self.local = {**base, "RESTIC_REPOSITORY": str(self.repo)}
+        self.both = {**first, **self.local, "RESTIC_FROM_REPOSITORY": first["RESTIC_REPOSITORY"], "RESTIC_FROM_PASSWORD_FILE": str(conf / "password")}
+        self.file = conf / "state.json"
+        self.state = {"copied": None, "seconds": None, "checked": None, "sample": None, "size": None, "unfinished": False}
+        try:
+            self.state.update(json.loads(self.file.read_text()))
+        except (OSError, ValueError):
+            pass
+
+    def number(self, name, default):
+        return float(self.s.get(name) or default)
+
+    def save(self):
+        tmp = self.file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state))
+        tmp.replace(self.file)
+
+    def restic(self, env, *args, floor=None):
+        with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+            p = subprocess.Popen(["restic", *args], env=env, stdout=out, stderr=err, stdin=subprocess.DEVNULL)
+            full = False
+            while p.poll() is None:
+                try:
+                    p.wait(5 if floor else None)
+                except subprocess.TimeoutExpired:
+                    if not full and shutil.disk_usage(self.repo).free < floor:
+                        full = True
+                        p.send_signal(2)
+            out.seek(0), err.seek(0)
+            if full:
+                raise RuntimeError("the disk for the copy is nearly full")
+            if p.returncode:
+                raise RuntimeError(f"restic {next(a for a in args if a[0] != '-')}: " + (" / ".join(err.read().strip().splitlines()[-3:])[:400] or "failed"))
+            return out.read()
+
+    def newest(self, env):
+        snaps = json.loads(self.restic(env, "--no-lock", "snapshots", "--json", "--tag", "mailcow"))
+        for s in snaps:
+            s["at"] = dt.datetime.fromisoformat(re.sub(r"\.\d+", "", s["time"]).replace("Z", "+00:00")).timestamp()
+        return sorted(snaps, key=lambda s: s["at"])
+
+    def ready(self):
+        # Without this, a disk that is not there would mean filling up the one below it.
+        mount = self.s.get("NEEDS_MOUNT")
+        if mount and not os.path.ismount(mount):
+            raise RuntimeError(f"{mount} is not connected")
+        self.repo.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if shutil.disk_usage(self.repo).free < self.floor():
+            raise RuntimeError("the disk for the copy is nearly full")
+
+    def floor(self):
+        return self.number("MIN_FREE_GB", 10) * 1e9
+
+    def copy(self):
+        begun = time.time()
+        if not (self.repo / "config").exists():
+            self.restic(self.both, "init", "--copy-chunker-params")
+        elif self.state["unfinished"]:
+            # An interrupted copy leaves data that is not in the index yet. This finds it, so that it is not fetched twice.
+            self.restic(self.local, "unlock")
+            self.restic(self.local, "repair", "index")
+        self.state["unfinished"] = True
+        self.save()
+        self.restic(self.both, "--no-lock", "copy", "--tag", "mailcow", "latest", floor=self.floor())
+        self.restic(self.local, "forget", "--tag", "mailcow", "--group-by", "host", "--prune", "--keep-daily", self.s.get("KEEP_DAILY") or "30",
+                    "--keep-weekly", self.s.get("KEEP_WEEKLY") or "12", "--keep-monthly", self.s.get("KEEP_MONTHLY") or "6")
+        self.state.update(copied=time.time(), seconds=round(time.time() - begun), unfinished=False, size=sum(f.stat().st_size for f in self.repo.rglob("*") if f.is_file()))
+        self.save()
+
+    def check(self):
+        self.restic(self.local, "check", "--read-data-subset", f"{dt.date.today().isocalendar()[1] % 10 + 1}/10")
+        # The same random emails from both places.
+        last = self.newest(self.local)[-1]
+        mails = [p for p in self.restic(self.local, "ls", last["id"]).splitlines() if "_vmail-vol-1/" in p and ("/cur/" in p or "/new/" in p) and ",S=" in p]
+        chosen = random.sample(mails, min(25, len(mails)))
+        with tempfile.TemporaryDirectory(dir=self.conf) as tmp:
+            names = pathlib.Path(tmp, "names")
+            names.write_text("".join(re.sub(r"([\\*?\[\]])", r"\\\1", p) + "\n" for p in chosen))
+            self.restic(self.local, "restore", last["id"], "--target", f"{tmp}/a", "--include-file", str(names))
+            self.restic(self.remote, "--no-lock", "restore", last.get("original") or last["id"], "--target", f"{tmp}/b", "--include-file", str(names))
+            same = sum(os.path.isfile(f"{tmp}/a{p}") and os.path.isfile(f"{tmp}/b{p}") and filecmp.cmp(f"{tmp}/a{p}", f"{tmp}/b{p}", shallow=False) for p in chosen)
+        self.state["sample"] = f"{same}/{len(chosen)}"
+        if not chosen:
+            raise RuntimeError("there are no emails in the copy")
+        if same != len(chosen):
+            raise RuntimeError(f"only {same} of {len(chosen)} random emails are the same in both places")
+        self.state["checked"] = time.time()
+        self.save()
+
+    def report(self, problem):
+        """Hands the result to the mail server, for Recover's Backups page: see copy-status-receive."""
+        to = self.s.get("REPORT_TO")
+        if not to:
+            return
+        try:
+            free = shutil.disk_usage(self.repo).free
+        except OSError:
+            free = None
+        out = {"last_success": self.state["copied"], "seconds": self.state["seconds"], "next": time.time() + 86400, "checked": self.state["checked"], "sample": self.state["sample"],
+               "size_bytes": self.state["size"], "free_bytes": free, "problem": problem}
+        r = subprocess.run(["ssh", "-T", "-i", str(self.conf / "report_key"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", to],
+                           input=json.dumps(out), capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            raise RuntimeError(f"the result could not be handed in: {r.stderr.strip()[-200:]}")
+
+    def run(self):
+        problems = []
+        try:
+            snaps = self.newest(self.remote)
+            age = (time.time() - snaps[-1]["at"]) / 3600 if snaps else None
+            if age is None:
+                raise RuntimeError("there are no backups yet")
+            if age > self.number("MAX_AGE_HOURS", 4):
+                problems.append(f"the mail server's newest backup is {age:.0f} hours old")
+            if len(snaps) > 1 and all("attention" in (s.get("tags") or []) for s in snaps[-2:]):
+                problems.append("the mail server's last backups are not complete")
+            self.ready()
+            self.copy()
+            if time.time() - (self.state["checked"] or 0) > WEEK - 3600:
+                self.check()
+        except (RuntimeError, OSError, ValueError, KeyError) as e:
+            problems.append(str(e))
+        text = "; ".join(problems)
+        try:
+            self.report(text)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            problems.append(str(e))
+        if self.s.get("PING_URL"):
+            try:
+                # The address is in root's own settings.
+                # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+                urllib.request.urlopen(self.s["PING_URL"] + ("/fail" if problems else ""), timeout=20).close()
+            except OSError as e:
+                problems.append(f"PING_URL: {e}")
+        return problems
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or not os.path.isdir(sys.argv[1]):
+        sys.exit(__doc__)
+    os.umask(0o077)
+    job = Copy(pathlib.Path(sys.argv[1]).resolve())
+    wrong = job.run()
+    print(time.strftime("%F %T"), "; ".join(wrong) or f"copied in {job.state['seconds']} seconds, {job.state['size'] / 1e9:.1f} GB, compared emails {job.state['sample']}")
+    sys.exit(bool(wrong))

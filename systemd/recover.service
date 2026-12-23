@@ -1,0 +1,17 @@
+[Unit]
+Description=Recover restore service
+After=docker.service
+Wants=docker.service
+
+[Service]
+ExecStart=__BASE__/service/recover-service serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=300
+Nice=5
+MemoryMax=1G
+TasksMax=200
+__SANDBOX__
+
+[Install]
+WantedBy=multi-user.target
