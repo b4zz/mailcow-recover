@@ -4,12 +4,12 @@ import base64
 import hashlib
 import hmac
 import json
-import re
 import time
 
 LIFETIME = 60
 ROLES = ("user", "domainadmin", "admin")
 MAX = 60_000
+LETTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
 class Refused(Exception):
@@ -27,9 +27,10 @@ def check(raw, key, order, now=None):
     now = time.time() if now is None else now
     if not key or len(key) < 32:
         raise RuntimeError("the ticket key is missing or too short")
-    if not isinstance(raw, str) or len(raw) > MAX or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", raw):
+    parts = raw.split(".") if isinstance(raw, str) and len(raw) <= MAX else ()
+    if len(parts) != 2 or not all(x and LETTERS.issuperset(x) for x in parts):
         raise Refused("signin")
-    body, mac = raw.split(".")
+    body, mac = parts
     try:
         good = hmac.compare_digest(_un64(mac), hmac.new(key, body.encode(), hashlib.sha256).digest())
     except ValueError:

@@ -57,7 +57,11 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(status, json.dumps({"error": code}).encode())
 
     def page(self, name, status=200):
-        with open(f"{HERE}/static/{name}", "rb") as f:
+        # Looked up among the files that exist, so a name from the address never becomes a path.
+        path = {x: f"{HERE}/static/{x}" for x in os.listdir(f"{HERE}/static")}.get(name)
+        if not path:
+            return self.error(404, "unknown")
+        with open(path, "rb") as f:
             body = f.read()
         ext = os.path.splitext(name)[1]
         if ext == ".html":
@@ -72,9 +76,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.page("index.html")
         if path == "/recover/signin":
             return self.page("signin.html", 401)
-        m = re.fullmatch(r"/recover/static/([a-z0-9-]+\.(?:js|css|svg|woff2))", path)
-        if m and os.path.isfile(f"{HERE}/static/{m[1]}"):
-            return self.page(m[1])
+        if path.startswith("/recover/static/") and path.endswith((".js", ".css", ".svg", ".woff2")):
+            return self.page(path[len("/recover/static/"):])
         self.error(404, "unknown")
 
     do_HEAD = do_GET
