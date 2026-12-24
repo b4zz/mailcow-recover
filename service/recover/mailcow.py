@@ -244,13 +244,12 @@ class Mailcow:
         image = self._run(["docker", "inspect", "-f", "{{.Image}}", self.c.container("dovecot-mailcow")]).decode().strip()
         with open(f"{folder}/dovecot.conf", "w") as f:
             f.write(READER)
-        os.chmod(f"{folder}/dovecot.conf", 0o644)
         raw = self._run(["docker", "run", "--rm", "--network", "none", "--memory", "256m", "--pids-limit", "64", "--security-opt", "no-new-privileges",
                          "--cap-drop", "ALL", *(x for c in ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID") for x in ("--cap-add", c)),
                          "--hostname", "reader", "--add-host", "reader:127.0.0.1", "-v", f"{folder}:/work", "-v", f"{self.c.volume('crypt-vol-1')}:/mail_crypt:ro",
                          "--tmpfs", "/keys:mode=0700", "--entrypoint", "/bin/sh", image, "-c",
-                         "cp /mail_crypt/*.pem /keys/ && chown -R vmail /keys && exec su -s /bin/sh vmail -c "
-                         "'HOME=/work USER=vmail doveadm -c /work/dovecot.conf -f json fetch body.snippet mailbox r0'"], timeout=60)
+                         "cp /mail_crypt/*.pem /work/dovecot.conf /keys/ && chown -R vmail /keys && exec su -s /bin/sh vmail -c "
+                         "'HOME=/work USER=vmail doveadm -c /keys/dovecot.conf -f json fetch body.snippet mailbox r0'"], timeout=60)
         rows = json.loads(raw)
         return text_block(rows[0]["body.snippet"]) if rows else ""
 
