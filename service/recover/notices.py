@@ -18,6 +18,12 @@ WHEN = {"en": "{d} {month} {y}, {t} {zone}", "da": "{d}. {month} {y} kl. {t} {zo
 # kind: subject and heading, what happened, what is good to know, the button
 TEXTS = {
     "en": {
+        "backup_bad": ("The mail server's backup needs attention", "Something is wrong with the backups of {host}. Until it is solved, new mail may be missing from them.", "You get this email once a day until it is solved, and one when it works again.", "See the backups"),
+        "backup_good": ("The mail server's backup works again", "What was wrong with the backups of {host} is over.", "", "See the backups"),
+        "backup_on": ("Emails about the backups come here", "From now on, you get an email in this mailbox when a backup of {host} fails or stays away.",
+                      "If the whole mail server is down, it cannot send this email. Let something outside it watch as well.", "See the backups"),
+        "job": {"failed": "Failed", "late": "Overdue", "unknown": "No result", "good": "Works again"}, "last": "last seen {t}",
+        "foot_backup": "Recover watches the backups of {host}. The administrator chose this mailbox for these emails, in Recover's settings.",
         "own": ("Your deleted emails were restored", "You restored deleted emails in your mailbox. They are listed below.",
                 "If this was not you, change your password and tell your administrator.", "Open Recover"),
         "done": ("Restored: deleted emails for {box}", "The restore that {who} started for {box} is done.",
@@ -35,6 +41,12 @@ TEXTS = {
         "foot_done": "You get this email because you started the restore. You can choose another mailbox for these emails, or none, in Recover.",
     },
     "da": {
+        "backup_bad": ("Mailserverens backup kræver opmærksomhed", "Der er noget galt med backuppen af {host}. Indtil det er løst, kan nye mails mangle i den.", "Du får denne mail én gang om dagen, til det er løst, og én, når det virker igen.", "Se backuppen"),
+        "backup_good": ("Mailserverens backup virker igen", "Det, der var galt med backuppen af {host}, er overstået.", "", "Se backuppen"),
+        "backup_on": ("Mails om backuppen kommer hertil", "Fra nu af får du en mail i denne postkasse, når en backup af {host} fejler eller udebliver.",
+                      "Hvis hele mailserveren er nede, kan den ikke sende denne mail. Lad også noget uden for den holde øje.", "Se backuppen"),
+        "job": {"failed": "Fejlet", "late": "Forsinket", "unknown": "Intet resultat", "good": "Virker igen"}, "last": "senest {t}",
+        "foot_backup": "Recover holder øje med backuppen af {host}. Administratoren har valgt denne postkasse til disse mails i Recovers indstillinger.",
         "own": ("Dine slettede mails er gendannet", "Du har gendannet slettede mails i din postkasse. De står herunder.",
                 "Hvis det ikke var dig, så skift din adgangskode, og sig det til din administrator.", "Åbn Recover"),
         "done": ("Gendannet: slettede mails for {box}", "Gendannelsen, som {who} startede for {box}, er færdig.",
@@ -52,6 +64,12 @@ TEXTS = {
         "foot_done": "Du får denne mail, fordi du startede gendannelsen. I Recover kan du vælge en anden postkasse til disse mails, eller slå dem fra.",
     },
     "de": {
+        "backup_bad": ("Das Backup des Mailservers braucht Aufmerksamkeit", "Mit den Backups von {host} stimmt etwas nicht. Bis es behoben ist, können neue E-Mails darin fehlen.", "Sie erhalten diese E-Mail einmal am Tag, bis es behoben ist, und eine, wenn es wieder funktioniert.", "Backups ansehen"),
+        "backup_good": ("Das Backup des Mailservers funktioniert wieder", "Was mit den Backups von {host} nicht stimmte, ist vorbei.", "", "Backups ansehen"),
+        "backup_on": ("E-Mails zu den Backups kommen hierher", "Ab jetzt erhalten Sie in diesem Postfach eine E-Mail, wenn ein Backup von {host} fehlschlägt oder ausbleibt.",
+                      "Wenn der ganze Mailserver ausfällt, kann er diese E-Mail nicht senden. Lassen Sie auch etwas außerhalb davon aufpassen.", "Backups ansehen"),
+        "job": {"failed": "Fehlgeschlagen", "late": "Überfällig", "unknown": "Kein Ergebnis", "good": "Funktioniert wieder"}, "last": "zuletzt {t}",
+        "foot_backup": "Recover überwacht die Backups von {host}. Der Administrator hat dieses Postfach in den Einstellungen von Recover für diese E-Mails gewählt.",
         "own": ("Ihre gelöschten E-Mails wurden wiederhergestellt", "Sie haben gelöschte E-Mails in Ihrem Postfach wiederhergestellt. Sie stehen unten.",
                 "Falls Sie das nicht waren, ändern Sie Ihr Passwort und informieren Sie Ihren Administrator.", "Recover öffnen"),
         "done": ("Wiederhergestellt: gelöschte E-Mails für {box}", "Die Wiederherstellung, die {who} für {box} gestartet hat, ist fertig.",
@@ -125,17 +143,26 @@ def listed(t, lang, zone, mails):
     return out
 
 
+def state_of(t, lang, zone, job, kind):
+    """What the administrator reads about one backup job."""
+    if kind == "backup_good":
+        return t["job"]["good"]
+    last = t["last"].format(t=when(lang, zone, job["last"], False)) if job.get("last") else ""
+    return t["job"][job["state"]] + (": " + job["problem"] if job.get("problem") else "") + (f" ({last})" if last else "")
+
+
 def sender(config, chosen):
     """(name, address) that notices come from. chosen: what the administrator saved, each part may be empty."""
     return chosen.get("name") or "Recover", chosen.get("address") or f"noreply@{config.hostname}"
 
 
-def message(config, user, kind, who, n=0, reason="", missing=0, mails=(), box="", chosen=None, lang=None):
+def message(config, user, kind, who, n=0, reason="", missing=0, mails=(), box="", chosen=None, lang=None, jobs=()):
     lang = next((x for x in (lang, config.language) if x in TEXTS), "en")
     t, link = TEXTS[lang], f"https://{config.hostname}/recover/"
-    title, lead, note, button = (s.format(who=who, box=box) for s in t[kind])
-    foot = t["foot_done" if kind == "done" else "foot"].format(host=config.hostname)
+    title, lead, note, button = (s.format(who=who, box=box, host=config.hostname) for s in t[kind])
+    foot = t["foot_backup" if kind.startswith("backup_") else "foot_done" if kind == "done" else "foot"].format(host=config.hostname)
     facts = [(t[k], str(v)) for k, v in (("box", box), ("n", n), ("missing", missing), ("day", when(lang, config.timezone)), ("reason", reason)) if v]
+    facts = [(j["name"], state_of(t, lang, config.timezone, j, kind)) for j in jobs] + facts
     rows = listed(t, lang, config.timezone, mails)
     more = t["more"].format(n=len(mails) - len(rows)) if len(mails) > len(rows) else ""
     m = email.message.EmailMessage(policy=email.policy.SMTP)

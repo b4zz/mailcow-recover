@@ -138,8 +138,13 @@ does for the user. The reason is logged and emailed to the user *before* it open
 | **Keep less when the disk has under** | 10 GB | Then everything over the minimum goes, with or without a recent backup: receiving mail comes first |
 | **Pause the clean-up when the backup is older than** | 6 hours | Only with a backup connected |
 
-A change counts from the next clean-up, which runs every hour. Below are what domain admins may do, and the **sender** of Recover's emails. It has to be
-an address in one of the server's own domains, and should have a mailbox or an alias, because replies go to it. The default is
+A change counts from the next clean-up, which runs every hour. Below is what domain admins may do.
+
+**Emails when a backup fails** go to the mailbox you choose here. The first one is sent when you save, so you see that they arrive. After that, you get one when a job on
+the Backups page has failed or is overdue for half an hour, one a day until it is solved, and one when it works again. When the whole mail server is down, it cannot
+send them: see [Get told when it stops](backup.md#3-get-told-when-it-stops).
+
+The **sender** of Recover's emails has to be an address in one of the server's own domains, and should have a mailbox or an alias, because replies go to it. The default is
 `noreply@<your mailcow hostname>`.
 
 ## Emails from Recover
@@ -149,6 +154,8 @@ an address in one of the server's own domains, and should have a mailbox or an a
 | Mail was restored | A list: subject, sender, dates, and the folder each email is in | Numbers only, if they chose a mailbox for it |
 | A domain admin asks to restore | The request | |
 | An administrator opens their list | Who it was, and the reason | |
+
+Emails about failing backups go to one mailbox that the administrator chooses, see [Settings](#settings).
 
 <img src="images/email-restored.webp" alt="The email to the user, with a list" width="420"> <img src="images/email-admin.webp" alt="The email to the admin, with numbers" width="420">
 

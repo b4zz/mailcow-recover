@@ -148,6 +148,28 @@ class Orders:
             self.store.run("delete from contacts where role = ? and name = ?", who["role"], who["user"])
         return {"notify": box}
 
+    def alert_box(self):
+        """The mailbox for emails about failing backups, while it exists. Else empty."""
+        box = self.store.get("alert_to") or ""
+        return box if box in self.mc.mailboxes() else ""
+
+    def alert(self, box, kind, about=()):
+        self.mc.deliver(box, notices.message(self.c, box, kind, "", chosen=self._sender(), lang=self._language("user", box) or self.mc.webmail_languages().get(box), jobs=about))
+
+    def alerts(self, who, args):
+        """Sets where emails about failing backups go; empty for nowhere. The first one is sent at once, which shows that they arrive."""
+        box = self._managed(who, args) if args.get("mailbox") != "" else ""
+        if box:
+            try:
+                self.alert(box, "backup_on")
+            except MailError as e:
+                print(f"backup alert: {e}", flush=True)
+                raise Refused("not_sent")
+        if box != self.alert_box():
+            self.store.log(who["user"], who["role"], "settings", note=f"backup emails: {box or '-'}")
+        self.store.set("alert_to", box)
+        return {"alerts": box}
+
     def _report(self, who, box, mails, op, action="restored", missing=0):
         """After every restore: the log, an email to the user that lists the mail, and one with numbers only to the admin who
         started it. What was restored stays restored, so an email that cannot be delivered is no failure of the job."""
@@ -468,7 +490,7 @@ class Orders:
         return {"now": now, "server": {"messages": sum(b["messages"] for b in boxes), "bytes": sum(b["bytes"] for b in boxes), "free": disk.free, "total": disk.total},
                 "kept": kept, "backup": {"on": self.c.has_backup, "name": self.c.backup_name, "count": len(snaps), "last": max(snaps, default=None), "first": min(snaps, default=None), "hours": hours,
                                           "bytes": (self.store.get("size") or {}).get("bytes")},
-                "jobs": [jobs.state(j, now) for j in self.c.jobs], "settings": self.store.settings(), "sender": {**(self.store.get("sender") or {"address": "", "name": ""}), "default": notices.sender(self.c, {})[1], "domains": self.mc.domains()}, "clean": self.store.get("clean"), "index": self.store.get("index")}
+                "jobs": [jobs.state(j, now) for j in self.c.jobs], "settings": self.store.settings(), "sender": {**(self.store.get("sender") or {"address": "", "name": ""}), "default": notices.sender(self.c, {})[1], "domains": self.mc.domains()}, "alerts": self.alert_box(), "clean": self.store.get("clean"), "index": self.store.get("index")}
 
     def start(self, who, args):
         job = next((j for j in self.c.jobs if j["id"] == args.get("job") and j.get("unit")), None)
@@ -505,5 +527,5 @@ ORDERS = {
     "recent": (USERS, Orders.recent), "older": (USERS, Orders.older), "preview": (USERS, Orders.preview), "restore": (USERS, Orders.restore),
     "decide": (("user",), Orders.decide),
     "overview": (MANAGERS, Orders.overview), "notify": (MANAGERS, Orders.notify), "count": (MANAGERS, Orders.count), "ask": (MANAGERS, Orders.ask),
-    "open": (ADMIN, Orders.open), "status": (ADMIN, Orders.status), "start": (ADMIN, Orders.start), "sender": (ADMIN, Orders.sender), "settings": (ADMIN, Orders.settings),
+    "open": (ADMIN, Orders.open), "status": (ADMIN, Orders.status), "start": (ADMIN, Orders.start), "sender": (ADMIN, Orders.sender), "alerts": (ADMIN, Orders.alerts), "settings": (ADMIN, Orders.settings),
 }

@@ -80,6 +80,7 @@ const ERRORS = {
   gone: "These emails are not there any more.", busy: "Another restore for this mailbox is still running. Wait a moment.", slow: "That was a lot at once. Wait a minute.",
   reason_needed: "Write a reason of at least 5 characters first.", asked: "You have already asked this user. Wait for the answer.", policy: "Domain admins may not do this on this server.",
   not_told: "The user could not be told by email, so check with them yourself.", no_backup: "No backup is connected on this server.",
+  not_sent: "The first email could not be delivered, so nothing is changed.",
 };
 const WORDS = {
   "today": {da: "i dag", de: "heute"},
@@ -146,6 +147,14 @@ const WORDS = {
   "Activity": {da: "Aktivitet", de: "Aktivität"},
   "What was done with your deleted emails": {da: "Hvad der er gjort med dine slettede mails", de: "Was mit Ihren gelöschten E-Mails gemacht wurde"},
   "Find and restore deleted emails": {da: "Find og gendan slettede mails", de: "Gelöschte E-Mails finden und wiederherstellen"},
+  "The first email could not be delivered, so nothing is changed.": {da: "Den første mail kunne ikke leveres, så der er ikke ændret noget.", de: "Die erste E-Mail konnte nicht zugestellt werden, daher wurde nichts geändert."},
+  "Emails when a backup fails": {da: "Mails, når en backup fejler", de: "E-Mails, wenn ein Backup fehlschlägt"},
+  "Sent when a job on the Backups page has failed or is overdue for half an hour, once a day until it is solved, and when it works again.": {da: "Sendes, når et job på siden Backup har været fejlet eller forsinket i en halv time, én gang om dagen, til det er løst, og når det virker igen.", de: "Werden gesendet, wenn ein Job auf der Seite Backups seit einer halben Stunde fehlgeschlagen oder überfällig ist, einmal am Tag, bis es behoben ist, und wenn es wieder funktioniert."},
+  "If the whole mail server is down, it cannot send these. Let the second copy, or a service outside, watch as well.": {da: "Hvis hele mailserveren er nede, kan den ikke sende dem. Lad også den anden kopi, eller en tjeneste udefra, holde øje.", de: "Wenn der ganze Mailserver ausfällt, kann er sie nicht senden. Lassen Sie auch die zweite Kopie oder einen Dienst von außen aufpassen."},
+  "Saved. A first email is on its way to {x}. Check that it arrives.": {da: "Gemt. En første mail er på vej til {x}. Tjek, at den kommer frem.", de: "Gespeichert. Eine erste E-Mail ist unterwegs an {x}. Prüfen Sie, ob sie ankommt."},
+  "Saved. Nobody gets an email when a backup fails.": {da: "Gemt. Ingen får en mail, når en backup fejler.", de: "Gespeichert. Niemand erhält eine E-Mail, wenn ein Backup fehlschlägt."},
+  "Nobody gets an email when a backup fails.": {da: "Ingen får en mail, når en backup fejler.", de: "Niemand erhält eine E-Mail, wenn ein Backup fehlschlägt."},
+  "Choose a mailbox": {da: "Vælg en postkasse", de: "Postfach wählen"},
   "Sender of the emails": {da: "Afsender af mails", de: "Absender der E-Mails"},
   "Recover emails people when mail is restored for them, or when somebody asks to.": {da: "Recover sender en mail til folk, når deres mails bliver gendannet, eller når nogen beder om lov til det.", de: "Recover benachrichtigt Benutzer per E-Mail, wenn ihre E-Mails wiederhergestellt werden oder jemand darum bittet."},
   "From address": {da: "Afsenderadresse", de: "Absenderadresse"},

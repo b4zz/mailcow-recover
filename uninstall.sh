@@ -8,8 +8,8 @@ cd "$BASE"
 MAILCOW=$(sed -n 's/^MAILCOW_DIR=//p' .env 2>/dev/null | tail -1); MAILCOW=${MAILCOW:-/opt/mailcow-dockerized}
 mc() { (cd "$MAILCOW" && docker compose "$@"); }
 
-for u in recover-index.timer recover-clean.timer recover.service; do systemctl disable --now -q $u 2>/dev/null || true; done
-rm -f /etc/systemd/system/recover.service /etc/systemd/system/recover-index.* /etc/systemd/system/recover-clean.*
+for u in recover-index.timer recover-clean.timer recover-watch.timer recover.service; do systemctl disable --now -q $u 2>/dev/null || true; done
+rm -f /etc/systemd/system/recover.service /etc/systemd/system/recover-index.* /etc/systemd/system/recover-clean.* /etc/systemd/system/recover-watch.*
 systemctl daemon-reload
 
 rm -f "$MAILCOW/data/conf/nginx/site.recover.custom"

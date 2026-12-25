@@ -63,7 +63,7 @@ for f in systemd/recover*.service systemd/recover*.timer; do
 done
 rm -f "$SANDBOX"
 [ $UNITS = 0 ] || systemctl daemon-reload
-systemctl enable -q recover.service recover-index.timer recover-clean.timer
+systemctl enable -q recover.service recover-index.timer recover-clean.timer recover-watch.timer
 systemctl restart recover.service
 docker compose up -d --remove-orphans
 
@@ -151,7 +151,7 @@ if [ -f "$THEME" ] && [ ! -e data/sogo-refreshed ]; then
 fi
 echo "$SUM" > data/auth.sum
 
-systemctl start recover-index.timer recover-clean.timer
+systemctl start recover-index.timer recover-clean.timer recover-watch.timer
 systemctl start --no-block recover-index.service
 echo "Recover is installed: https://$HOST/recover/"
 echo "The search index is being built; for large mailboxes that takes a while the first time."

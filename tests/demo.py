@@ -69,6 +69,7 @@ with o.store.open() as db:
         (f"k{i}", f, w, t, int(NOW - d * DAY - 9 * DAY), int(NOW - (d + 9) * DAY), 90000 + i, int(NOW - (d + 9) * DAY), int(NOW - d * DAY), int(NOW - d * DAY)) for i, (t, w, f, d) in enumerate((
             ("Tax papers for the accountant", "Bo Frost <bo@frost.example>", "INBOX", 41), ("Warranty, dishwasher", "Kitchen Shop <service@kitchen.example>", "INBOX", 66), ("Rental contract, draft 3", "Emil Holt <emil@example.org>", "Projects/Harbour", 97)))])
 o.store.set("size", {"time": NOW, "bytes": 23 * 10**9})
+o.store.set("alert_to", "office@example.org")
 for u in o.mc.boxes:
     index.kept_stats(o.store, o.mc, u)
 for ago, *row in ((90000, "ida@example.org", "user", "restored", "ida@example.org", 2, ""), (52000, "oskar@example.org", "user", "restored_backup", "oskar@example.org", 1, ""), (9000, "admin", "admin", "opened", "emil@example.org", 0, "Lost invoice, phone call"), (8800, "admin", "admin", "restored", "emil@example.org", 1, "")):

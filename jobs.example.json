@@ -5,6 +5,8 @@
     "place": "Offsite backup",
     "unit": "mailcow-backup.service",
     "timer": "mailcow-backup.timer",
+    "file": "/var/lib/mailcow-backup/run.json",
+    "problem": "message",
     "max_age_hours": 3
   },
   {
@@ -12,6 +14,8 @@
     "description": "Thin out, check, compare",
     "unit": "mailcow-backup-maintain.service",
     "timer": "mailcow-backup-maintain.timer",
+    "file": "/var/lib/mailcow-backup/maintain.json",
+    "problem": "message",
     "max_age_hours": 192
   },
   {

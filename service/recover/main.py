@@ -1,4 +1,4 @@
-"""recover serve | index | clean [--dry-run]"""
+"""recover serve | index | watch | clean [--dry-run]"""
 import argparse
 import fcntl
 import json
@@ -9,7 +9,7 @@ import socketserver
 import sys
 import threading
 
-from . import clean, index
+from . import clean, index, watch
 from .backup import Backup, BackupError
 from .config import WEB_GID, Config
 from .mailcow import Mailcow, MailError
@@ -79,6 +79,7 @@ def main():
     sub = ap.add_subparsers(dest="what", required=True)
     sub.add_parser("serve")
     sub.add_parser("index")
+    sub.add_parser("watch")
     sub.add_parser("clean").add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     os.umask(0o077)
@@ -92,6 +93,8 @@ def main():
     lock = open(f"{config.data}/{a.what}.lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
+        if a.what == "watch":
+            sys.exit(watch.run(config, store, mc, backup))
         sys.exit(index.run(config, store, mc, backup) if a.what == "index" else clean.run(config, store, mc, backup, a.dry_run))
     except (MailError, BackupError) as e:
         sys.exit(f"recover: {e}")
