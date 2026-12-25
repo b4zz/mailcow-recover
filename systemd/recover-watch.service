@@ -1,0 +1,10 @@
+[Unit]
+Description=Recover watch over the backups
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=__BASE__/service/recover-service watch
+TimeoutStartSec=5min
+MemoryMax=512M
+__SANDBOX__

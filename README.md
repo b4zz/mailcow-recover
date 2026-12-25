@@ -66,6 +66,7 @@ flowchart LR
 [![The backups, from the server to the second copy](docs/images/admin-backups.webp)](docs/using.md#administrators)
 
 - See every backup job, its last result and its next run, and how much mail would be lost if the server died now.
+- Get an email when a backup fails or stays away.
 - Decide how long deleted mail is kept, and how much of it.
 - See in the log who restored what.
 

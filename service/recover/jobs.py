@@ -73,7 +73,16 @@ def state(job, now=None):
                        problem="" if u.get("Result") == "success" else u.get("Result", ""))
     if job.get("timer"):
         out["next"] = stamp(show(job["timer"]).get("NextElapseUSecRealtime"))
-    if job.get("url") or job.get("file"):
+    if job.get("unit") and (job.get("url") or job.get("file")):
+        # systemd knows how the run went; the file only says it in words.
+        try:
+            _, problem, data = outside(job)
+            out["facts"] = facts(data)
+            if out["state"] == "failed" and problem:
+                out["problem"] = problem
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    elif job.get("url") or job.get("file"):
         try:
             age, problem, data = outside(job)
             out["facts"] = facts(data)

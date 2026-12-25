@@ -76,10 +76,12 @@ Copy `jobs.example.json` to `jobs.json`. A job is one of two kinds:
 | | |
 |---|---|
 | `unit`, and `timer` | A systemd service on this server. It is shown, and can be started from the page |
-| `file` or `url` | A small JSON file or page that tells how a job somewhere else went |
+| `file` or `url` | A small JSON file or page that tells how a job somewhere else went. Together with `unit`, it only says why a run failed |
 
 `place` puts a job in the drawing: the one whose `place` is the same as `BACKUP_NAME` fills the backup, every other `place` is a further copy after it. After
 `max_age_hours` without a success, the job is overdue.
+
+Recover can email you when one of these fails or is overdue: choose a mailbox under **Settings → Emails when a backup fails**.
 
 A report from elsewhere looks like this. Times are in seconds since 1970, and all but the first may be left out:
 

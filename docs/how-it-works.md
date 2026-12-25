@@ -30,6 +30,7 @@ flowchart LR
 | `recover.service` | always, on the host | Checks who may do what, and does it |
 | `recover-index.timer` | every 10 minutes | Notes new, moved and deleted mail, and which backups exist |
 | `recover-clean.timer` | every hour | Removes deleted mail that is past its limits |
+| `recover-watch.timer` | every 10 minutes | Emails the administrator when a backup job fails, or stays away |
 
 The service is on the host because it needs Docker, the mail volume and restic. It runs in a systemd sandbox and opens no port. The rules it enforces are in
 [SECURITY.md](../SECURITY.md).

@@ -110,8 +110,16 @@ When the server is gone, you need three things that must not be only on it:
 
 ## 3. Get told when it stops
 
-A dead server sends no alert, so the watching has to happen elsewhere. Set `PING_URL` in `/etc/mailcow-backup/env` to the address of a service that
-expects a ping and warns when it stays away. The [second copy](#4-a-second-copy) watches too: it complains when the newest backup is too old.
+Two things can go wrong, and they need two ways to tell you:
+
+| | Who tells you |
+|---|---|
+| A backup fails, or stays away | **Recover**, by email. Choose the mailbox under **Settings → Emails when a backup fails** |
+| The whole mail server is gone, and its email with it | **A service outside**, which expects a sign of life and warns when it stays away |
+
+For the second, make a check at a service of that kind, with an email address that is *not* on this mail server, and set its address as `PING_URL`. The best place
+is in the `settings` of the [second copy](#4-a-second-copy): then the check also goes off when that computer stops. Without a second copy, set it in
+`/etc/mailcow-backup/env`.
 
 Storage providers can refuse uploads or downloads at a spending cap. Make sure that yours leaves room for a full restore in one day.
 
@@ -129,7 +137,10 @@ chmod 600 *
 python3 /path/to/second-copy ~/mailcow-copy
 ```
 
-Run the last line once a day with cron, systemd or launchd. Each run copies the newest backup and thins out old ones. Once a week it also checks the copy, and compares 25
+Run the last line once a day with cron, systemd or launchd, and the same with `--watch` every half hour. `--watch` copies nothing: it looks whether the mail server
+still makes backups, and pings `PING_URL`. What Recover can email itself, such as a full disk at the second copy, does not set off that alarm as well.
+
+Each daily run copies the newest backup and thins out old ones. Once a week it also checks the copy, and compares 25
 random emails with the first place. It stops when the disk is missing or nearly full, and ends with an error and a reason when something is wrong.
 
 ### Show its result in Recover

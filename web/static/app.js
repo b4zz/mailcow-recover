@@ -398,6 +398,7 @@ async function backups() {
     h("div", {class: "head"}, h("h1", {}, bad.length || stale ? tr("The backups need attention") : b.on ? tr("All backups are running") : tr("No backup is connected")),
       h("p", {class: "muted"}, !b.on ? tr("Deleted emails can be restored until they are cleaned up. For older ones, connect a restic repository in .env.") : stale ? tr("The last backup is too old, so deleted emails are not cleaned up.") :
         bad.length ? bad.map((j) => j.name + ": " + tr(J[j.state])).join(", ") : tr("If the mail server were lost now, up to {t} of mail would be missing.", {t: span(d.now - b.last)}))),
+    d.alerts ? null : h("div", {class: "note"}, h("div", {}, tr("Nobody gets an email when a backup fails."), " ", h("a", {href: "#settings"}, tr("Choose a mailbox")))),
     h("section", {class: "card pad", "aria-label": tr("Where the mail is")}, h("div", {class: "places flow"}, ...places),
       b.on && h("div", {}, h("div", {class: "hours", role: "img", "aria-label": tr("{n} of the last 48 hours have a backup", {n: good})}, ...b.hours.map((x) => h("i", {class: x ? "" : "gap"}))),
         h("div", {class: "ends muted"}, h("span", {}, tr("48 hours ago")), h("span", {}, tr("{n} of the last 48 hours have a backup", {n: good})), h("span", {}, tr("Now"))))),
@@ -422,7 +423,7 @@ function opener() {
 }
 
 async function settings() {
-  const all = await api("status"), s = all.settings, f = {}, out = h("div", {hidden: true});
+  const [all, over] = await Promise.all([api("status"), api("overview")]), s = all.settings, f = {}, out = h("div", {hidden: true});
   const n = (k, label, min, max) => h("label", {class: "field"}, tr(label), f[k] = h("input", {type: "number", min, max, step: 1, required: true, value: s[k]}));
   const P = [["ask", "Only after the user has approved"], ["choose", "They may also restore at once; the user is told"], ["off", "Not at all"]];
   fill(h("h1", {}, tr("Settings")), h("form", {class: "card pad", onsubmit: async (e) => { e.preventDefault(); await busy(e.submitter, async () => {
@@ -432,10 +433,18 @@ async function settings() {
       n("least_days", "Always at least (days)", 0, 30), n("low_disk_gb", "Keep less when the disk has under (GB)", 0, 10000), n("backup_max_hours", "Pause the clean-up when the backup is older than (hours)", 1, 168)),
     h("p", {class: "muted"}, tr("A lower limit removes emails at the next clean-up. They can then only come from a backup.")),
     h("fieldset", {}, h("legend", {}, tr("May domain admins restore mail for users?")), ...P.map(([v, t]) => h("label", {class: "pick"}, h("input", {type: "radio", name: "policy", value: v, checked: s.policy === v}), tr(t)))),
-    h("div", {}, h("button", {class: "btn main", type: "submit"}, tr("Save"))), out), senderCard(all.sender));
+    h("div", {}, h("button", {class: "btn main", type: "submit"}, tr("Save"))), out), alertCard(all.alerts, over.rows.map((r) => r.user)), senderCard(all.sender));
 }
 
 // Who the emails from Recover come from.
+function alertCard(box, names) {
+  const out = h("div", {hidden: true}), save = h("button", {class: "btn main", type: "submit"}, tr("Save"));
+  return h("form", {class: "card pad", "aria-label": tr("Emails when a backup fails"), onsubmit: async (e) => { e.preventDefault(); await busy(save, async () => {
+    try { box = (await api("alerts", {mailbox: box})).alerts; out.replaceChildren(note(box ? tr("Saved. A first email is on its way to {x}. Check that it arrives.", {x: box}) : tr("Saved. Nobody gets an email when a backup fails."))); } catch (x) { out.replaceChildren(note(said(x), true)); } out.hidden = false; }); }},
+    h("h2", {}, tr("Emails when a backup fails")), h("p", {class: "muted"}, tr("Sent when a job on the Backups page has failed or is overdue for half an hour, once a day until it is solved, and when it works again.")),
+    h("div", {class: "row pickbox"}, select(tr("Send them to"), [["", tr("Nowhere")], ...names.map((n) => [n, n])], box, (v) => { box = v; }), save),
+    h("p", {class: "muted"}, tr("If the whole mail server is down, it cannot send these. Let the second copy, or a service outside, watch as well.")), out);
+}
 function senderCard(s) {
   const out = h("div", {hidden: true}), say = (text, bad) => { out.replaceChildren(note(text, bad)); out.hidden = false; };
   const address = h("input", {type: "email", list: "sender-domains", maxlength: 254, placeholder: s.default, value: s.address, autocomplete: "off"});

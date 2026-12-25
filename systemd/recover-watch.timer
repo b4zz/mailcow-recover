@@ -1,0 +1,10 @@
+[Unit]
+Description=Recover watch over the backups, every ten minutes
+
+[Timer]
+OnBootSec=10min
+OnCalendar=*:5/10
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

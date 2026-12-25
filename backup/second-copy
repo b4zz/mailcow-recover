@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A second copy of the backups on another computer, which fetches them itself. Run it once a day (cron, systemd or launchd):
 
-  second-copy DIR
+  second-copy DIR            copy, check, report
+  second-copy --watch DIR    only look whether the mail server still makes backups; quick, so it can run every half hour
 
 DIR holds the settings: "env" (the first repository, with a key that can only read), "password", and "settings", see
 second-copy.example. Each run copies the newest backup and thins out old copies; once a week it also reads part of the copy back,
@@ -43,7 +44,7 @@ class Copy:
         self.local = {**base, "RESTIC_REPOSITORY": str(self.repo)}
         self.both = {**first, **self.local, "RESTIC_FROM_REPOSITORY": first["RESTIC_REPOSITORY"], "RESTIC_FROM_PASSWORD_FILE": str(conf / "password")}
         self.file = conf / "state.json"
-        self.state = {"copied": None, "seconds": None, "checked": None, "sample": None, "size": None, "unfinished": False}
+        self.state = {"problem": "", "copied": None, "seconds": None, "checked": None, "sample": None, "size": None, "unfinished": False}
         try:
             self.state.update(json.loads(self.file.read_text()))
         except (OSError, ValueError):
@@ -138,50 +139,60 @@ class Copy:
             free = shutil.disk_usage(self.repo).free
         except OSError:
             free = None
-        out = {"last_success": self.state["copied"], "seconds": self.state["seconds"], "next": time.time() + 86400, "checked": self.state["checked"], "sample": self.state["sample"],
+        out = {"last_success": self.state["copied"], "seconds": self.state["seconds"], "next": self.state["copied"] and self.state["copied"] + 86400, "checked": self.state["checked"], "sample": self.state["sample"],
                "size_bytes": self.state["size"], "free_bytes": free, "problem": problem}
         r = subprocess.run(["ssh", "-T", "-i", str(self.conf / "report_key"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", to],
                            input=json.dumps(out), capture_output=True, text=True, timeout=60)
         if r.returncode:
             raise RuntimeError(f"the result could not be handed in: {r.stderr.strip()[-200:]}")
 
-    def run(self):
-        problems = []
+    def look(self):
+        """What the mail server may not be able to tell itself."""
         try:
             snaps = self.newest(self.remote)
-            age = (time.time() - snaps[-1]["at"]) / 3600 if snaps else None
-            if age is None:
-                raise RuntimeError("there are no backups yet")
-            if age > self.number("MAX_AGE_HOURS", 4):
-                problems.append(f"the mail server's newest backup is {age:.0f} hours old")
-            if len(snaps) > 1 and all("attention" in (s.get("tags") or []) for s in snaps[-2:]):
-                problems.append("the mail server's last backups are not complete")
-            self.ready()
-            self.copy()
-            if time.time() - (self.state["checked"] or 0) > WEEK - 3600:
-                self.check()
         except (RuntimeError, OSError, ValueError, KeyError) as e:
-            problems.append(str(e))
-        text = "; ".join(problems)
+            return [str(e)]
+        if not snaps:
+            return ["there are no backups yet"]
+        age = (time.time() - snaps[-1]["at"]) / 3600
+        return [f"the mail server's newest backup is {age:.0f} hours old"] if age > self.number("MAX_AGE_HOURS", 4) else []
+
+    def run(self, watch=False):
+        silent, told = self.look(), bool(self.s.get("REPORT_TO"))
+        if not watch and silent != ["there are no backups yet"]:
+            self.state["problem"] = ""
+            try:
+                self.ready()
+                self.copy()
+                if time.time() - (self.state["checked"] or 0) > WEEK - 3600:
+                    self.check()
+            except (RuntimeError, OSError, ValueError, KeyError) as e:
+                self.state["problem"] = str(e)
+            self.save()
         try:
-            self.report(text)
+            self.report(self.state["problem"])
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-            problems.append(str(e))
+            silent.append(str(e))
+            told = False
+        problems = list(dict.fromkeys(silent + [self.state["problem"]] * bool(self.state["problem"])))
         if self.s.get("PING_URL"):
+            # A problem with the copy that was handed in is emailed by Recover; only the rest has to go this way.
+            alarm = silent if told else problems
             try:
                 # The address is in root's own settings.
                 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-                urllib.request.urlopen(self.s["PING_URL"] + ("/fail" if problems else ""), timeout=20).close()
+                urllib.request.urlopen(self.s["PING_URL"] + ("/fail" if alarm else ""), timeout=20).close()
             except OSError as e:
                 problems.append(f"PING_URL: {e}")
         return problems
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or not os.path.isdir(sys.argv[1]):
+    args = [a for a in sys.argv[1:] if a != "--watch"]
+    if len(args) != 1 or not os.path.isdir(args[0]):
         sys.exit(__doc__)
     os.umask(0o077)
-    job = Copy(pathlib.Path(sys.argv[1]).resolve())
-    wrong = job.run()
-    print(time.strftime("%F %T"), "; ".join(wrong) or f"copied in {job.state['seconds']} seconds, {job.state['size'] / 1e9:.1f} GB, compared emails {job.state['sample']}")
+    job, watch = Copy(pathlib.Path(args[0]).resolve()), "--watch" in sys.argv
+    wrong = job.run(watch)
+    print(time.strftime("%F %T"), "; ".join(wrong) or ("the mail server makes backups" if watch else f"copied in {job.state['seconds']} seconds, {job.state['size'] / 1e9:.1f} GB, compared emails {job.state['sample']}"))
     sys.exit(bool(wrong))
